@@ -202,13 +202,17 @@ test('demo: shows every main verdict and the result is deterministic', async () 
   assert.equal(a.sessions[0].overall, 'ATTENTION');
 });
 
-test('cleanPath: drag-and-drop forms', () => {
+test('cleanPath: drag-and-drop forms', async () => {
   assert.equal(cleanPath("'/tmp/my log.jsonl' "), '/tmp/my log.jsonl');
   assert.equal(cleanPath('"C:\\x\\a.jsonl"'), 'C:\\x\\a.jsonl');
   assert.equal(cleanPath("& 'C:\\x\\a.jsonl'"), 'C:\\x\\a.jsonl');
   // macOS / Linux terminals escape spaces when a file is dropped; on Windows a backslash is a folder separator.
   if (process.platform !== 'win32') assert.equal(cleanPath('/tmp/my\\ log.jsonl'), '/tmp/my log.jsonl');
-  assert.equal(cleanPath('file:///tmp/a%20b.jsonl'), '/tmp/a b.jsonl');
+  const { pathToFileURL } = await import('node:url');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dropped = join(tmpdir(), 'a b.jsonl');
+  assert.equal(cleanPath(pathToFileURL(dropped).href), dropped);
 });
 
 test('grok: Japanese claim end to end, and removed assertions are listed for review', async () => {
