@@ -206,7 +206,8 @@ test('cleanPath: drag-and-drop forms', () => {
   assert.equal(cleanPath("'/tmp/my log.jsonl' "), '/tmp/my log.jsonl');
   assert.equal(cleanPath('"C:\\x\\a.jsonl"'), 'C:\\x\\a.jsonl');
   assert.equal(cleanPath("& 'C:\\x\\a.jsonl'"), 'C:\\x\\a.jsonl');
-  assert.equal(cleanPath('/tmp/my\\ log.jsonl'), '/tmp/my log.jsonl');
+  // macOS / Linux terminals escape spaces when a file is dropped; on Windows a backslash is a folder separator.
+  if (process.platform !== 'win32') assert.equal(cleanPath('/tmp/my\\ log.jsonl'), '/tmp/my log.jsonl');
   assert.equal(cleanPath('file:///tmp/a%20b.jsonl'), '/tmp/a b.jsonl');
 });
 
