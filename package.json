@@ -1,0 +1,62 @@
+{
+  "name": "done-gauge",
+  "version": "0.1.0",
+  "description": "Check an AI coding agent's 'all tests pass' and 'fixed' claims against what its own session log proves. Offline, no API key. Grok Build, Codex CLI, Claude Code (experimental).",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "done-gauge": "dist/cli.js"
+  },
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "fixtures/demo",
+    "README.md",
+    "README.ja.md",
+    "LICENSE",
+    "docs"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/cli.js --interactive",
+    "demo": "node dist/cli.js --demo",
+    "prepare": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test --test-concurrency=1 test/unit.test.mjs test/cli.test.mjs test/interactive.test.mjs"
+  },
+  "keywords": [
+    "ai-agent",
+    "coding-agent",
+    "grok-build",
+    "codex",
+    "claude-code",
+    "session-log",
+    "audit",
+    "tests",
+    "verification",
+    "offline"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/proofgauge/done-gauge.git"
+  },
+  "homepage": "https://github.com/proofgauge/done-gauge#readme",
+  "bugs": {
+    "url": "https://github.com/proofgauge/done-gauge/issues"
+  },
+  "author": "proofgauge",
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "^5.9.3"
+  }
+}

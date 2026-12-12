@@ -1,0 +1,9 @@
+node_modules/
+dist/
+*.log
+.DS_Store
+Thumbs.db
+done-gauge-report/
+done-gauge-demo-report/
+*.tmp
+.smoke/
