@@ -129,3 +129,11 @@ done-gauge is provided as is, without warranty. Agent log formats, technology an
 ## License
 
 [MIT](LICENSE)
+
+## Updating reports
+
+The CLI checks all selected destinations and stages the reports together.
+A report cannot replace the input log or a symbolic link. A failed rename
+triggers rollback. If recovery itself fails, keep the hidden `.done-gauge-`
+directory in the output folder for manual recovery. Allow space for both
+versions and avoid concurrent writers to the same report folder.

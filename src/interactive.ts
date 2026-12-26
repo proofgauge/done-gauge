@@ -142,7 +142,7 @@ async function wizard(o: InteractiveOptions): Promise<number> {
   try {
     const result = await auditPath(target, { displayBase: demo ? DEMO_DIR : undefined });
     w(renderText(result, lang) + '\n');
-    const files = await writeReports(result, ALL_KINDS, outDir, lang);
+    const files = await writeReports(result, ALL_KINDS, outDir, lang, target);
     w(t.open + '\n  ' + mask(files.find((f) => f.endsWith('.html'))!) + '\n' + t.folder + '\n  ' + mask(outDir) + '\n\n' + t.exitNote + '\n');
     return 0;
   } catch (e) {

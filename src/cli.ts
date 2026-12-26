@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { auditPath, DEMO_DIR, UsageError } from './audit.js';
 import { latestSessions } from './discover.js';
 import { parseKinds, writeReports, type ReportKind } from './output.js';
@@ -89,7 +90,7 @@ export async function main(argv: string[], io: CliIO, stdio?: { input: NodeJS.Re
     else io.out(text);
     if (kinds.length) {
       const dir = path.resolve(io.cwd, out || 'done-gauge-report');
-      const files = await writeReports(result, kinds, dir, lang);
+      const files = await writeReports(result, kinds, dir, lang, abs);
       if (!quiet) io.out((lang === 'ja' ? 'レポートを保存しました：' : 'Reports saved:') + '\n' + files.map((f) => '  ' + mask(f)).join('\n') + '\n');
     }
     // The demo is a showcase: it ends with 0 so "npm run demo" does not print an error.
@@ -101,7 +102,13 @@ export async function main(argv: string[], io: CliIO, stdio?: { input: NodeJS.Re
   }
 }
 
-const isMain = (() => { try { return import.meta.url === pathToFileURL(process.argv[1] || '').href; } catch { return false; } })();
+// npm exposes the executable through a symlink on Unix. Node resolves
+// import.meta.url to its target but keeps the link name in argv[1].
+const isMain = (() => {
+  try {
+    return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch { return false; }
+})();
 if (isMain) {
   // Piping into "head" or "grep -m" closes stdout early; that is not an error.
   for (const st of [process.stdout, process.stderr]) st.on('error', (e: NodeJS.ErrnoException) => { if (e.code === 'EPIPE') process.exit(process.exitCode ?? 0); throw e; });
