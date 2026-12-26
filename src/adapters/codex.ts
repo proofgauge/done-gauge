@@ -1,4 +1,4 @@
-import type { EditEvent, Event, ParsedLog } from '../model.js';
+import type { EditEvent, Event, ParsedLog, ShellEvent } from '../model.js';
 import { diffLines, makeShell, num, obj, parsePatch, shellEditEvents, splitJsonl, splitLines, str, textOf } from './common.js';
 
 /** Codex CLI: ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl ({timestamp, type, payload}). */
@@ -19,20 +19,34 @@ function commandOf(v: unknown): string {
   return '';
 }
 
-/** Codex shell output: "Exit code: N", "Process exited with code N", or older JSON {output, metadata:{exit_code}}. */
-function exitFromOutput(raw: string): { exit: number | null; text: string; running: boolean } {
-  let text = raw;
+function sessionId(value: unknown): string | undefined {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return String(value);
+  return typeof value === 'string' && /^\d+$/.test(value) ? value : undefined;
+}
+
+/** The command's own stdout can contain identical-looking status lines.
+ * Read only wrapper metadata before Output:, never search the entire payload. */
+function exitFromOutput(raw: string): { exit: number | null; text: string; session?: string } {
   try {
     const j = obj(JSON.parse(raw));
     if (j && (j.metadata !== undefined || j.output !== undefined)) {
-      text = str(j.output) ?? raw;
-      const e = num(obj(j.metadata)?.exit_code);
-      if (e !== undefined) return { exit: e, text, running: false };
+      const meta = obj(j.metadata);
+      const code = num(meta?.exit_code) ?? num(j.exit_code);
+      return {
+        exit: code !== undefined && Number.isInteger(code) ? code : null,
+        text: str(j.output) ?? '',
+        session: sessionId(meta?.session_id ?? j.session_id),
+      };
     }
-  } catch { /* plain text */ }
-  const m = text.match(/^Exit code: (-?\d+)/m) || text.match(/Process exited with code (-?\d+)/);
-  if (m) return { exit: Number(m[1]), text, running: false };
-  return { exit: null, text, running: /Process running with session ID/i.test(text) };
+  } catch { /* text envelope */ }
+  for (const line of raw.split(/\r?\n/, 8)) {
+    const exit = /^(?:Exit code:|Process exited with code)\s+(-?\d+)\s*$/.exec(line);
+    if (exit) return { exit: Number(exit[1]), text: raw };
+    const running = /^Process running with session ID\s+(\d+)\s*$/i.exec(line);
+    if (running) return { exit: null, text: raw, session: running[1] };
+    if (line.trim() && !/^(?:Chunk ID:|Wall time:|Original token count:)/.test(line)) break;
+  }
+  return { exit: null, text: raw };
 }
 
 function changesToEdits(changes: unknown, base: { seq: number; prompt: number; id: string; tool: string }): EditEvent[] {
@@ -57,6 +71,22 @@ export function parseCodex(text: string): ParsedLog {
   const eventMsgs: Event[] = [];
   const events: Event[] = [];
   const pendingShell = new Map<string, { seq: number; prompt: number; command: string }>();
+  const running = new Map<string, ShellEvent>();
+  const polls = new Map<string, { session: string; run: ShellEvent }>();
+  const byCall = new Map<string, ShellEvent>();
+  function record(run: ShellEvent): void {
+    byCall.set(run.id, run);
+    events.push(run, ...shellEditEvents(run));
+  }
+
+  function finish(run: ShellEvent, seq: number, exit: number, output: string): void {
+    // Keep a single logical invocation. judge() masks its result for earlier claims.
+    Object.assign(run, makeShell({
+      seq, prompt: run.prompt, id: run.id, command: run.command,
+      output: run.output + '\n' + output,
+    }, exit, { how: 'exit code ' + exit + ' (completed Codex session)' }));
+    for (const [key, value] of running) if (value === run) running.delete(key);
+  }
   const pendingPatch = new Map<string, { seq: number; prompt: number; patch: string }>();
   const editedIds = new Set<string>();
   let prompt = -1;
@@ -81,6 +111,18 @@ export function parseCodex(text: string): ParsedLog {
       if (it === 'function_call' || it === 'local_shell_call' || it === 'custom_tool_call') {
         const id = str(p.call_id) || str(p.id) || 'call' + seq;
         const name = str(p.name) || (it === 'local_shell_call' ? 'local_shell' : '');
+        if (name === 'write_stdin') {
+          try {
+            const args = obj(JSON.parse(str(p.arguments) || '{}'));
+            const session = sessionId(args?.session_id);
+            if (session) {
+              const run = running.get(session);
+              if (args?.chars != null && args.chars !== '') running.delete(session);
+              else if (run) polls.set(id, { session, run });
+            }
+          } catch { /* unlinked result */ }
+          return;
+        }
         if (name === 'apply_patch') {
           let patch = str(p.input) || '';
           if (!patch && str(p.arguments)) { try { patch = str(obj(JSON.parse(str(p.arguments)!))?.input) || ''; } catch { patch = ''; } }
@@ -97,15 +139,28 @@ export function parseCodex(text: string): ParsedLog {
       }
       if (it === 'function_call_output' || it === 'custom_tool_call_output') {
         const id = str(p.call_id) || '';
-        const out = textOf(p.output);
+        const out = obj(p.output) && !textOf(p.output) ? JSON.stringify(p.output) : textOf(p.output);
+        const poll = polls.get(id);
+        if (poll) {
+          polls.delete(id);
+          if (running.get(poll.session) !== poll.run) return;
+          const result = exitFromOutput(out);
+          if (result.exit !== null && !result.session) finish(poll.run, seq, result.exit, result.text);
+          else if (result.session === poll.session) {
+            poll.run.output = (poll.run.output + '\n' + result.text).slice(-4000);
+          } else running.delete(poll.session);
+          return;
+        }
         const sh = pendingShell.get(id);
         if (sh) {
           pendingShell.delete(id);
           const r = exitFromOutput(out);
           const ev = makeShell({ seq, prompt: sh.prompt, id, command: sh.command, output: r.text }, r.exit, {
-            background: r.running, how: r.exit === null ? 'no exit code in the output text' : 'exit code ' + r.exit + ' (from the tool output)',
+            background: !!r.session, how: r.exit === null ? 'no exit code in the output text' : 'exit code ' + r.exit + ' (from the tool output)',
           });
-          events.push(ev, ...shellEditEvents(ev));
+          ev.startedSeq = sh.seq;
+          record(ev);
+          if (r.session && r.exit === null) running.set(r.session, ev);
           return;
         }
         const pa = pendingPatch.get(id);
@@ -131,27 +186,35 @@ export function parseCodex(text: string): ParsedLog {
         if (p.success === true && !editedIds.has(id)) { editedIds.add(id); events.push(...changesToEdits(p.changes, { seq, prompt: Math.max(prompt, 0), id, tool: 'apply_patch' })); }
         return;
       }
-      if (et === 'exec_command_end') {
-        const id = str(p.call_id) || 'exec' + seq;
-        if (events.some((e) => e.kind === 'shell' && e.id === id)) return;
+      if (et === 'exec_command_end' ||
+          (et === 'item_completed' && obj(p.item)?.type === 'CommandExecution')) {
+        const data = et === 'exec_command_end' ? p : obj(p.item)!;
+        const id = str(data.call_id) || str(data.id) || 'exec' + seq;
+        const prior = byCall.get(id);
+        const exit = num(data.exit_code) ?? null;
+        const output = str(data.aggregated_output) || '';
+        if (prior) {
+          if ((prior.status === 'background' || prior.exitCode === null && prior.status === 'unknown') && exit !== null) finish(prior, seq, exit, output);
+          return;
+        }
+        const sh = pendingShell.get(id);
         pendingShell.delete(id);
-        const ev = makeShell({ seq, prompt: Math.max(prompt, 0), id, command: commandOf(p.command), output: str(p.aggregated_output) || '' }, num(p.exit_code) ?? null, { how: 'exit code ' + num(p.exit_code) + ' (exec_command_end)' });
-        events.push(ev, ...shellEditEvents(ev));
+        const ev = makeShell({
+          seq, prompt: sh?.prompt ?? Math.max(prompt, 0), id,
+          command: sh?.command || commandOf(data.command), output,
+        }, exit, {
+          denied: data.status === 'declined',
+          how: exit === null ? 'no exit code recorded' : 'exit code ' + exit + ' (' + et + ')',
+        });
+        if (sh) ev.startedSeq = sh.seq;
+        record(ev);
         return;
       }
       if (et === 'item_completed') {
         const item = obj(p.item); if (!item) return;
         const itype = str(item.type);
         const id = str(item.id) || 'item' + seq;
-        if (itype === 'CommandExecution') {
-          if (events.some((e) => e.kind === 'shell' && e.id === id)) return;
-          const exit = num(item.exit_code) ?? null;
-          const st = str(item.status);
-          const ev = makeShell({ seq, prompt: Math.max(prompt, 0), id, command: commandOf(item.command), output: str(item.aggregated_output) || '' }, exit, {
-            denied: st === 'declined', how: exit === null ? 'no exit code recorded (status ' + st + ')' : 'exit code ' + exit + ' (CommandExecution item)',
-          });
-          events.push(ev, ...shellEditEvents(ev));
-        } else if (itype === 'FileChange') {
+        if (itype === 'FileChange') {
           const st = str(item.status);
           if (st && st !== 'completed') return;
           if (!editedIds.has(id)) { editedIds.add(id); events.push(...changesToEdits(item.changes, { seq, prompt: Math.max(prompt, 0), id, tool: 'apply_patch' })); }

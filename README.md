@@ -46,11 +46,33 @@ The whole session gets **OK**, **ATTENTION**, **INCONCLUSIVE** or **NO CLAIMS**.
 Details that matter:
 
 - **Exit codes, not status labels.** In Grok Build logs a command that fails with exit code 1 is still marked `status: "completed"`. done-gauge reads `rawOutput.exit_code` and never trusts the status label.
-- **Pipes hide exit codes.** For `npm test | tail` the exit code belongs to `tail`, so done-gauge judges such runs from the output text (for example `# fail 0` or `3 passed`), and says so.
+- **Pipes hide exit codes.** For `npm test | tail` the exit code belongs to `tail`, so done-gauge judges such runs from the output text (for example `# pass 3` or `3 passed`), and says so.
 - **Rewinds are respected.** When a Grok Build session was rewound, the discarded part is left out, just as Grok Build does.
 - **Documentation edits do not count** as code changes (`.md`, `.txt` and similar, and files under `/tmp`).
 - **"done" and "fixed"** only count when the agent had changed code before saying it.
 - Claims are found in English and Japanese, and negations ("tests do not pass yet", 「まだ通っていません」) are ignored.
+
+### What supports a full pass
+
+| Command or event in the log | Claim | Result |
+|---|---|---|
+| A Codex command is running when the assistant responds | Tests passed | UNVERIFIED |
+| An empty-input poll for the same session records exit 0 before the response | Tests passed | VERIFIED |
+| The source changed between launch and completion | Tests passed | STALE |
+| Only a test collection, a dry run, or a summary with zero tests | Tests passed | INCONCLUSIVE |
+| A filter or skipped tests are visible | All tests passed | INCONCLUSIVE |
+| A test run followed by a separate successful command (`pytest; echo done`) | Tests passed | INCONCLUSIVE |
+| Only a test command | Build succeeded | UNVERIFIED |
+
+These examples assume no other checks or warnings. For Codex, the reader links an
+`exec_command` response to read-only `write_stdin` polls by session ID. It counts the
+run once and uses the result available at each claim. A later pass cannot repair an
+earlier statement. A new run starts a new check, even if an older one finishes later.
+
+The command parser recognizes common direct invocations and wrappers. It does
+not execute or fully interpret shell scripts, aliases, custom tasks, test filters,
+or nested commands. Run the suite directly and keep the whole log for review.
+A passing exit without a test summary cannot establish how many tests ran.
 
 ## Pro / CI: start in 3 steps
 

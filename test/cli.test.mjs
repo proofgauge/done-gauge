@@ -120,3 +120,14 @@ test('cli: --quiet prints only the result line', () => {
   assert.equal(r.out.trim().split('\n').length, 1);
   assert.ok(existsSync(d));
 });
+
+test('cli: collection-only and hidden statuses cannot give CI a green result', () => {
+  const dir = tmp();
+  for (const command of ['pytest --collect-only', 'pytest; echo finished']) {
+    const log = new GrokLog().user('check', 0).bash(command, 0).say('All tests passed.');
+    const file = writeLog(dir, 'updates.jsonl', log.text());
+    const result = run([file, '--lang', 'ja'], { cwd: dir });
+    assert.equal(result.code, 2);
+    assert.match(result.out, /情報の表示のみ|シェルの終了コード/);
+  }
+});

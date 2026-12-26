@@ -107,11 +107,12 @@ export function parseGrok(text: string): ParsedLog {
       let background = type === 'BackgroundTaskStarted' || c.input.is_background === true;
       // A background run counts only from the moment it finished, not when it started.
       let doneSeq: number | null = null;
-      if (background) { const tid = str(ro?.task_id); const t = tid ? taskExit.get(tid) : undefined; if (t) { exit = t.exit; doneSeq = t.seq; background = false; } }
+      if (background) { const tid = str(ro?.task_id); const t = tid ? taskExit.get(tid) : undefined; if (t && t.seq > it.seq) { exit = t.exit; doneSeq = t.seq; background = false; } }
       const sh = makeShell({ seq: doneSeq ?? seq, prompt: c.prompt, id: c.id, command, output }, exit, {
         timedOut: ro?.timed_out === true, signal: str(ro?.signal) || null, background,
         how: exit === null ? 'no exit code recorded' : 'exit code ' + exit + ' (rawOutput.exit_code)',
       });
+      sh.startedSeq = it.seq;
       events.push(sh);
       events.push(...shellEditEvents(sh));
       continue;

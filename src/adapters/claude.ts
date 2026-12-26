@@ -61,7 +61,8 @@ export function parseClaude(text: string): ParsedLog {
             timedOut: tur?.interrupted === true,
             how: m ? 'exit code ' + m[1] + ' (from result text)' : isErr ? 'tool result marked as error (exit code not recorded)' : 'tool result not marked as error (experimental: Claude Code logs no numeric exit code)',
           });
-          if (isErr && !m && !declined) { ev.status = 'fail'; }
+          ev.startedSeq = call.seq;
+          if (isErr && !declined) { ev.status = 'fail'; }
           events.push(ev, ...shellEditEvents(ev));
         } else if (EDIT_TOOLS[call.name] && !isErr) {
           const path = str(call.input.file_path) || str(call.input.notebook_path) || '';
