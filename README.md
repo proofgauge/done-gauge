@@ -70,6 +70,12 @@ These examples assume no other checks or warnings. For Codex, the reader links a
 run once and uses the result available at each claim. A later pass cannot repair an
 earlier statement. A new run starts a new check, even if an older one finishes later.
 
+Keep the summary in the log. Node's `ℹ skipped 1`, unittest's `OK (skipped=1)`,
+and explicit selection such as `pytest --lf` leave a full-suite claim
+inconclusive. `pytest --ff` only changes the order. A passing subset can support
+the narrower claim “Tests passed”. A unittest run that skipped every test
+cannot. Missing summaries and filters hidden in configuration can go undetected.
+
 The command parser recognizes common direct invocations and wrappers. It does
 not execute or fully interpret shell scripts, aliases, custom tasks, test filters,
 or nested commands. Run the suite directly and keep the whole log for review.

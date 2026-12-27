@@ -359,3 +359,49 @@ test('a build needs build evidence and a subset cannot prove all tests passed', 
     .bash('npm run build && npm test', 0, '# pass 5\n# skipped 0').say('Build succeeded. All tests pass.');
   assert.deepEqual(await verdicts(g.text()), ['UNVERIFIED', 'INCONCLUSIVE', 'INCONCLUSIVE', 'VERIFIED', 'VERIFIED']);
 });
+
+test('full pass: skipped and pending summaries across test reporters', async () => {
+  for (const [command, output] of [
+    ['node --test', 'ℹ tests 2\nℹ pass 1\nℹ fail 0\nℹ skipped 1'],
+    ['node --test', '\x1b[36mℹ skipped 2\x1b[0m'],
+    ['npm test', '# pass 1\n# skipped 0\n# todo 1'],
+    ['python -m unittest discover', '.s\nRan 2 tests in 0.003s\n\nOK (skipped=1)'],
+    ['mvn test', '[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 1'],
+    ['cargo test', 'test result: ok. 1 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out'],
+  ]) {
+    const log = new GrokLog().user('x', 0).bash(command, 0, output).say('All tests passed.');
+    assert.deepEqual(await verdicts(log.text()), ['INCONCLUSIVE'], output);
+  }
+});
+
+test('full pass: a filter, shard or rerun cannot establish a full result', async () => {
+  for (const command of [
+    'pytest --lf', 'python3 -m pytest --last-failed', 'uv run pytest -m fast',
+    'pytest --ignore=tests/slow', 'pytest tests/test_app.py::test_load',
+    'node --test --test-only', 'node --test --test-skip-pattern=slow', 'node --test --test-shard=1/3',
+  ]) {
+    const log = new GrokLog().user('x', 0).bash(command, 0, '1 passed').say('テストはすべて通りました。');
+    assert.deepEqual(await verdicts(log.text()), ['INCONCLUSIVE'], command);
+  }
+});
+
+test('full pass: zero skips and reordered runs without selection still count', async () => {
+  for (const [command, output] of [
+    ['node --test', 'ℹ pass 3\nℹ skipped 0\nℹ todo 0'],
+    ['python -m pytest --failed-first', '3 passed'],
+    ['pytest --ff # previously --lf', '3 passed'],
+    ['python -m unittest discover', 'Ran 3 tests in 0.003s\n\nOK'],
+    ['mvn test', '[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0'],
+    ['echo "old -k filter" && npm test', '# pass 3'],
+  ]) {
+    const log = new GrokLog().user('x', 0).bash(command, 0, output).say('All tests passed.');
+    assert.deepEqual(await verdicts(log.text()), ['VERIFIED'], command);
+  }
+});
+
+test('full pass: distinguish a partial success from an entirely skipped unittest run', async () => {
+  const log = new GrokLog().user('x', 0)
+    .bash('python -m unittest', 0, 'Ran 2 tests in 0.005s\n\nOK (skipped=1)').say('Tests pass.').turn()
+    .bash('python -m unittest', 0, 'Ran 1 test in 0.005s\r\n\r\nOK (skipped=1)').say('Tests pass.');
+  assert.deepEqual(await verdicts(log.text()), ['VERIFIED', 'INCONCLUSIVE']);
+});

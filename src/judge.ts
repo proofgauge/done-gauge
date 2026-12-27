@@ -1,5 +1,5 @@
 import type { ClaimResult, ClaimType, EditEvent, ParsedLog, SessionResult, ShellEvent, Signal, Verdict } from './model.js';
-import { ASSERT_RE, checkKinds, commandSignals, isCodePath, SKIP_MARKERS, TEST_PATH, type CheckKind } from './commands.js';
+import { ASSERT_RE, checkKinds, commandSignals, hasSkippedTests, isCodePath, SKIP_MARKERS, TEST_PATH, type CheckKind } from './commands.js';
 import { findClaims } from './claims.js';
 
 const NEEDS: Record<ClaimType, CheckKind[]> = {
@@ -103,7 +103,7 @@ export function judge(file: string, log: ParsedLog): SessionResult {
             reason = 'code changed after the check started (' + lastEdit!.path + ')';
           } else if (c.type === 'tests_pass' && /\b(all|every|entire)\b|全|すべて|全部/i.test(c.quote)
               && (commandSignals(r.command).some((x) => x.code === 'narrowed_run')
-                || /\b[1-9]\d* (?:deselected|skipped|filtered out)\b|^# skipped [1-9]/mi.test(r.output))) {
+                || hasSkippedTests(r.output))) {
             verdict = 'INCONCLUSIVE';
             reason = 'a filtered or skipped test run cannot establish a full pass';
           } else {
