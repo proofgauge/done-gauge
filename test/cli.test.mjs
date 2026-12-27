@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { symlinkSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GrokLog, fake, tmp, writeLog } from './helpers.mjs';
@@ -119,4 +119,76 @@ test('cli: --quiet prints only the result line', () => {
   assert.equal(r.code, 0);
   assert.equal(r.out.trim().split('\n').length, 1);
   assert.ok(existsSync(d));
+});
+
+test('cli: collection-only and hidden statuses cannot give CI a green result', () => {
+  const dir = tmp();
+  for (const command of ['pytest --collect-only', 'pytest; echo finished']) {
+    const log = new GrokLog().user('check', 0).bash(command, 0).say('All tests passed.');
+    const file = writeLog(dir, 'updates.jsonl', log.text());
+    const result = run([file, '--lang', 'ja'], { cwd: dir });
+    assert.equal(result.code, 2);
+    assert.match(result.out, /情報の表示のみ|シェルの終了コード/);
+  }
+});
+
+test('a blocked report keeps earlier reports intact', () => {
+  const folder = tmp();
+  const log = writeLog(folder, 'input.jsonl', okLog());
+  const html = writeLog(folder, 'out/report.html', 'previous');
+  const dest = path.join(folder, 'out');
+  mkdirSync(path.join(dest, 'report.json'));
+  const r = run([log, '--report', 'all', '--out', dest]);
+  assert.equal(r.code, 3);
+  assert.doesNotMatch(r.out, /Reports saved/);
+  assert.equal(readFileSync(html, 'utf8'), 'previous');
+  assert.deepEqual(readdirSync(dest).sort(), ['report.html', 'report.json']);
+});
+
+test('a log with a report filename is never replaced', () => {
+  const dir = tmp();
+  const text = okLog();
+  const input = writeLog(dir, 'report.json', text);
+  const r = run([input, '--report', 'all', '--out', dir]);
+  assert.equal(r.code, 3);
+  assert.match(r.err, /input log/);
+  assert.deepEqual(readdirSync(dir), ['report.json']);
+  assert.equal(readFileSync(input, 'utf8'), text);
+});
+
+test('late rename failure rolls an update back without orphan reports', async (t) => {
+  const { promises: fs } = await import('node:fs');
+  const { auditPath } = await import('../dist/audit.js');
+  const { writeReports, ALL_KINDS } = await import('../dist/output.js');
+  const dir = tmp();
+  const input = writeLog(dir, 'input.jsonl', staleLog());
+  const original = writeLog(dir, 'report.html', 'approved');
+  const audit = await auditPath(input);
+  const rename = fs.rename;
+  t.mock.method(fs, 'rename', async (from, to) => {
+    if (to.endsWith('report.json')) throw new Error('locked');
+    return rename(from, to);
+  });
+  await assert.rejects(writeReports(audit, ALL_KINDS, dir, 'en', input), /Cannot save reports/);
+  assert.deepEqual(readdirSync(dir).sort(), ['input.jsonl', 'report.html']);
+  assert.equal(readFileSync(original, 'utf8'), 'approved');
+});
+
+test('npm-style executable links run the CLI once', { skip: process.platform === 'win32' }, () => {
+  const link = path.join(tmp(), 'done-gauge');
+  symlinkSync(CLI, link);
+  const r = spawnSync(process.execPath, [link, '--version'], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version);
+});
+
+test('invalid report folders are reported without an internal stack trace', () => {
+  const folder = tmp();
+  const text = okLog();
+  const input = writeLog(folder, 'input.jsonl', text);
+  const r = run([input, '--report', 'all', '--out', input]);
+  assert.equal(r.code, 3);
+  assert.match(r.err, /Cannot prepare reports/);
+  assert.doesNotMatch(r.err, /internal error/);
+  assert.equal(readFileSync(input, 'utf8'), text);
 });

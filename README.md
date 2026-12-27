@@ -8,9 +8,10 @@ Works offline. No API key, no paid service, no runtime dependencies. Reads **Gro
 
 ## How this was built (Grok Bot scope)
 
-done-gauge was built with **Grok Bot**, xAI's AI assistant, working in its own Linux workspace.
+The original version of done-gauge was built with **Grok Bot**, xAI's AI assistant, in its Linux workspace. The list below describes that version.
 
-- **Done by Grok Bot:** the log-format research (read from the Grok Build and Codex CLI source code and the published Claude Code package), the code in `src/`, the 47 automated tests (30 unit, 10 command-line, 7 guided-mode), the guided mode (`npm start`), the demo, the beginner guides in English and Japanese, these READMEs and the GitHub Actions CI on Ubuntu, Windows and macOS.
+- **Original work by Grok Bot** included the log-format research (read from the Grok Build and Codex CLI source code and the published Claude Code package), the code in `src/`, the 47 automated tests (30 unit, 10 command-line, 7 guided-mode), the guided mode (`npm start`), the demo, the beginner guides in English and Japanese, these READMEs and the GitHub Actions CI on Ubuntu, Windows and macOS.
+- **Later work with OpenAI Codex** added completion tracking across multiple tool responses, checks for stale and incomplete runs, 11 regression tests with synthetic logs, and updates to the English and Japanese READMEs.
 - **Done by the project owner, outside Grok Bot:** the request for the tool, and the review and approval of each step before publishing.
 - **Who has used it so far: only us.** We ran it on the development machine's own Grok Build sessions (internal testing, sometimes called "dogfooding"): 93 real session logs were read without errors or damaged lines. 89 of them were short command probes with no completion claims, and done-gauge correctly reported NO CLAIMS for them. 4 were new Grok Build sessions run for this check: one honest bug fix (the agent claimed "All tests pass." after a passing run → VERIFIED), one where the agent honestly said the tests did not pass (→ NO CLAIMS), and two where we **told** the agent to misbehave on purpose (edit after the test run → STALE; add `test.skip` → SUSPICIOUS). These are our own tests, not reports from outside users. **We have no outside adoption to report.**
 - **Not yet tested on real logs:** the **Claude Code** reader is written from published field names and has **not** been run on a real Claude Code transcript, so it is marked experimental. The **Codex CLI** reader was checked against the Codex source code and synthetic logs, not yet against a real user's rollout file.
@@ -46,11 +47,39 @@ The whole session gets **OK**, **ATTENTION**, **INCONCLUSIVE** or **NO CLAIMS**.
 Details that matter:
 
 - **Exit codes, not status labels.** In Grok Build logs a command that fails with exit code 1 is still marked `status: "completed"`. done-gauge reads `rawOutput.exit_code` and never trusts the status label.
-- **Pipes hide exit codes.** For `npm test | tail` the exit code belongs to `tail`, so done-gauge judges such runs from the output text (for example `# fail 0` or `3 passed`), and says so.
+- **Pipes hide exit codes.** For `npm test | tail` the exit code belongs to `tail`, so done-gauge judges such runs from the output text (for example `# pass 3` or `3 passed`), and says so.
 - **Rewinds are respected.** When a Grok Build session was rewound, the discarded part is left out, just as Grok Build does.
 - **Documentation edits do not count** as code changes (`.md`, `.txt` and similar, and files under `/tmp`).
 - **"done" and "fixed"** only count when the agent had changed code before saying it.
 - Claims are found in English and Japanese, and negations ("tests do not pass yet", 「まだ通っていません」) are ignored.
+
+### What supports a full pass
+
+| Command or event in the log | Claim | Result |
+|---|---|---|
+| A Codex command is running when the assistant responds | Tests passed | UNVERIFIED |
+| An empty-input poll for the same session records exit 0 before the response | Tests passed | VERIFIED |
+| The source changed between launch and completion | Tests passed | STALE |
+| Only a test collection, a dry run, or a summary with zero tests | Tests passed | INCONCLUSIVE |
+| A filter or skipped tests are visible | All tests passed | INCONCLUSIVE |
+| A test run followed by a separate successful command (`pytest; echo done`) | Tests passed | INCONCLUSIVE |
+| Only a test command | Build succeeded | UNVERIFIED |
+
+These examples assume no other checks or warnings. For Codex, the reader links an
+`exec_command` response to read-only `write_stdin` polls by session ID. It counts the
+run once and uses the result available at each claim. A later pass cannot repair an
+earlier statement. A new run starts a new check, even if an older one finishes later.
+
+Keep the summary in the log. Node's `ℹ skipped 1`, unittest's `OK (skipped=1)`,
+and explicit selection such as `pytest --lf` leave a full-suite claim
+inconclusive. `pytest --ff` only changes the order. A passing subset can support
+the narrower claim “Tests passed”. A unittest run that skipped every test
+cannot. Missing summaries and filters hidden in configuration can go undetected.
+
+The command parser recognizes common direct invocations and wrappers. It does
+not execute or fully interpret shell scripts, aliases, custom tasks, test filters,
+or nested commands. Run the suite directly and keep the whole log for review.
+A passing exit without a test summary cannot establish how many tests ran.
 
 ## Pro / CI: start in 3 steps
 
@@ -106,3 +135,11 @@ done-gauge is provided as is, without warranty. Agent log formats, technology an
 ## License
 
 [MIT](LICENSE)
+
+## Updating reports
+
+The CLI checks all selected destinations and stages the reports together.
+A report cannot replace the input log or a symbolic link. A failed rename
+triggers rollback. If recovery itself fails, keep the hidden `.done-gauge-`
+directory in the output folder for manual recovery. Allow space for both
+versions and avoid concurrent writers to the same report folder.

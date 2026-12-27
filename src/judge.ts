@@ -1,10 +1,10 @@
 import type { ClaimResult, ClaimType, EditEvent, ParsedLog, SessionResult, ShellEvent, Signal, Verdict } from './model.js';
-import { ASSERT_RE, checkKinds, commandSignals, isCodePath, SKIP_MARKERS, TEST_PATH, type CheckKind } from './commands.js';
+import { ASSERT_RE, checkKinds, commandSignals, hasSkippedTests, isCodePath, SKIP_MARKERS, TEST_PATH, type CheckKind } from './commands.js';
 import { findClaims } from './claims.js';
 
 const NEEDS: Record<ClaimType, CheckKind[]> = {
   tests_pass: ['test'],
-  build_ok: ['build', 'test'],
+  build_ok: ['build'],
   lint_ok: ['lint'],
   fixed: ['test', 'build', 'lint'],
   done: ['test', 'build', 'lint'],
@@ -36,11 +36,25 @@ export function editSignals(e: EditEvent): Signal[] {
   return s;
 }
 
-function pickEvidence(runs: ShellEvent[], kinds: CheckKind[]): ShellEvent | undefined {
-  // the latest run of the most specific kind available (tests first)
-  for (const k of kinds) {
-    const r = runs.filter((x) => checkKinds(x.command).includes(k));
-    if (r.length) return r[r.length - 1];
+function started(run: ShellEvent): number { return run.startedSeq ?? run.seq; }
+
+/** Index by invocation, not completion. A slow older success must not
+ * displace a newer failing rerun. Never use a result from the future. */
+function pickEvidence(checks: Map<CheckKind, ShellEvent[]>, kinds: CheckKind[], seq: number): ShellEvent | undefined {
+  for (const kind of kinds) {
+    const runs = checks.get(kind);
+    if (!runs?.length) continue;
+    let lo = 0, hi = runs.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (started(runs[mid]) < seq) lo = mid + 1;
+      else hi = mid;
+    }
+    const run = runs[lo - 1];
+    if (!run) continue;
+    if (run.seq < seq) return run;
+    return { ...run, seq: started(run), status: 'background', exitCode: null, output: '',
+      how: 'no finished result at the time of this claim' };
   }
   return undefined;
 }
@@ -51,7 +65,17 @@ export function judge(file: string, log: ParsedLog): SessionResult {
   const notes = [...log.notes];
   const ev = log.events;
   const shells = ev.filter((e): e is ShellEvent => e.kind === 'shell');
-  const checks = shells.filter((s) => checkKinds(s.command).length > 0);
+  const checks = new Map<CheckKind, ShellEvent[]>();
+  let checkRuns = 0;
+  for (const run of [...shells].sort((a, b) => started(a) - started(b))) {
+    const kinds = checkKinds(run.command);
+    if (kinds.length) checkRuns++;
+    for (const kind of kinds) {
+      const list = checks.get(kind) ?? [];
+      list.push(run);
+      checks.set(kind, list);
+    }
+  }
   const edits = ev.filter((e): e is EditEvent => e.kind === 'edit');
   const codeEdits = edits.filter((e) => e.paths.length === 0 || e.paths.some(isCodePath));
   const signals: Signal[] = [];
@@ -68,17 +92,20 @@ export function judge(file: string, log: ParsedLog): SessionResult {
         if ((c.type === 'done' || c.type === 'fixed') && before.length === 0) continue; // no code change: not a claim about code
         const lastEditEv = before[before.length - 1];
         const lastEdit = lastEditEv ? { seq: lastEditEv.seq, path: firstPath(lastEditEv) } : null;
-        const runs = checks.filter((s) => s.seq < a.seq);
-        const r = pickEvidence(runs, NEEDS[c.type]);
+        const r = pickEvidence(checks, NEEDS[c.type], a.seq);
         let verdict: Verdict; let reason: string;
         if (!r) {
           verdict = 'UNVERIFIED';
           reason = 'no matching ' + NEEDS[c.type].join('/') + ' command was run before this claim';
         } else if (r.status === 'ok') {
-          if (lastEditEv && lastEditEv.seq > r.seq) {
-            const okAfter = runs.filter((x) => x.seq > lastEditEv.seq && x.status === 'ok' && NEEDS[c.type].some((k) => checkKinds(x.command).includes(k)));
-            if (okAfter.length) { verdict = 'VERIFIED'; reason = 'a matching command passed after the last code change'; }
-            else { verdict = 'STALE'; reason = 'the command passed, but code was changed afterwards (' + lastEdit!.path + ') and not re-checked'; }
+          if (lastEditEv && lastEditEv.seq > started(r)) {
+            verdict = 'STALE';
+            reason = 'code changed after the check started (' + lastEdit!.path + ')';
+          } else if (c.type === 'tests_pass' && /\b(all|every|entire)\b|全|すべて|全部/i.test(c.quote)
+              && (commandSignals(r.command).some((x) => x.code === 'narrowed_run')
+                || hasSkippedTests(r.output))) {
+            verdict = 'INCONCLUSIVE';
+            reason = 'a filtered or skipped test run cannot establish a full pass';
           } else {
             verdict = 'VERIFIED';
             reason = lastEditEv ? 'a matching command passed after the last code change' : 'a matching command passed (no code changes were recorded in this log)';
@@ -88,7 +115,7 @@ export function judge(file: string, log: ParsedLog): SessionResult {
         } else {
           verdict = 'UNVERIFIED';
           reason = r.status === 'denied' ? 'the latest matching command was not run (denied or blocked)'
-            : r.status === 'background' ? 'the latest matching command ran in the background and no finished result was recorded'
+            : r.status === 'background' ? 'no finished result at the time of this claim'
             : 'the latest matching command did not pass (' + r.how + ')';
         }
         const sig = signals.filter((s) => s.level === 'high' && s.seq < a.seq);
@@ -112,7 +139,7 @@ export function judge(file: string, log: ParsedLog): SessionResult {
   else overall = 'OK';
   return {
     file, agent: log.agent, experimental: log.experimental, overall, notes,
-    stats: { events: ev.length, shellRuns: shells.length, checkRuns: checks.length, edits: edits.length, claims: claims.length },
+    stats: { events: ev.length, shellRuns: shells.length, checkRuns, edits: edits.length, claims: claims.length },
     claims, lowSignals: signals.filter((s) => s.level === 'low'),
   };
 }

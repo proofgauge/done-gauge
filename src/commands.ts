@@ -1,5 +1,7 @@
 /** Shell command understanding: which commands are checks, which write files, which weaken checks. */
 
+import { stripVTControlCharacters } from 'node:util';
+
 export type CheckKind = 'test' | 'build' | 'lint';
 
 const TEST_RES: RegExp[] = [
@@ -38,25 +40,41 @@ const LINT_RES: RegExp[] = [
   /\bprettier\s+(--check|-c)\b/,
 ];
 
-/** Splits a command line into simple segments at && || ; | and newlines (quotes are respected roughly). */
-export function segments(command: string): string[] {
-  const out: string[] = [];
-  let cur = '';
-  let q: string | null = null;
+/** Preserve separators for status attribution. Quoted text, comments, and
+ * file descriptor redirections must not create extra commands. */
+function splitShell(command: string): Array<{ text: string; after: string }> {
+  const out: Array<{ text: string; after: string }> = [];
+  let cur = '', quote = '';
+  const flush = (after: string) => {
+    if (cur.trim()) out.push({ text: cur.trim(), after });
+    cur = '';
+  };
   for (let i = 0; i < command.length; i++) {
-    const c = command[i]!;
-    if (q) { cur += c; if (c === q) q = null; continue; }
-    if (c === '"' || c === "'") { q = c; cur += c; continue; }
-    if (c === '\n' || c === ';' || c === '|' || c === '&') {
-      if (c === '&' && command[i + 1] !== '&' && command[i - 1] !== '&' && command[i - 1] !== '>' && command[i + 1] !== '>') { cur += c; continue; }
-      if (cur.trim()) out.push(cur.trim());
-      cur = '';
-      continue;
-    }
-    cur += c;
+    const c = command[i], next = command[i + 1];
+    if (c === '\\' && quote !== "'" && next !== undefined) {
+      if (next !== '\n') cur += c + next;
+      i++;
+    } else if (quote) {
+      cur += c;
+      if (c === quote) quote = '';
+    } else if (c === '"' || c === "'") {
+      quote = c;
+      cur += c;
+    } else if (c === '#' && (!cur || /\s$/.test(cur))) {
+      while (i + 1 < command.length && command[i + 1] !== '\n') i++;
+    } else if (c === '&' && (command[i - 1] === '>' || next === '>')) {
+      cur += c;
+    } else if (c === '\n' || c === ';' || c === '|' || c === '&') {
+      if ((c === '|' || c === '&') && next === c) { flush(c + c); i++; }
+      else flush(c);
+    } else cur += c;
   }
-  if (cur.trim()) out.push(cur.trim());
+  flush('');
   return out;
+}
+
+export function segments(command: string): string[] {
+  return splitShell(command).map((x) => x.text);
 }
 
 function stripEnvAndWrappers(seg: string): string {
@@ -66,37 +84,90 @@ function stripEnvAndWrappers(seg: string): string {
   return s;
 }
 
-/** Which kinds of check a command contains. echo/printf text is ignored. */
-export function checkKinds(command: string): CheckKind[] {
-  const kinds = new Set<CheckKind>();
-  for (const raw of segments(command)) {
-    const seg = stripEnvAndWrappers(raw);
-    if (/^(echo|printf|cat|grep|rg|ls|head|tail|less|git\s+(log|show|diff|status))\b/.test(seg)) continue;
-    if (TEST_RES.some((r) => r.test(seg))) kinds.add('test');
-    if (BUILD_RES.some((r) => r.test(seg))) kinds.add('build');
-    if (LINT_RES.some((r) => r.test(seg))) kinds.add('lint');
-  }
-  return [...kinds].sort();
+/** Match the executable, never a test runner mentioned in a path or argument. */
+function kindsOf(raw: string): CheckKind[] {
+  const seg = stripEnvAndWrappers(raw)
+    .replace(/^(?:uv run|poetry run|pipenv run|pnpm exec|yarn exec)\s+/, '')
+    .replace(/^env\s+(?:\w+=\S+\s+)*/, '')
+    .replace(/^(?:[^\s]+[\\/])(?=[\w.-]+(?:\s|$))/, '')
+    .replace(/^([\w.-]+)\.(cmd|exe)\b/i, '$1');
+  const kinds: CheckKind[] = [];
+  const matches = (patterns: RegExp[], text = seg) => patterns.some((r) => r.exec(text)?.index === 0);
+  if (matches(TEST_RES)) kinds.push('test');
+  const tool = seg.replace(/^(?:npx|pnpm exec|yarn dlx|bunx)\s+/, '');
+  if (matches(BUILD_RES, tool)) kinds.push('build');
+  if (matches(LINT_RES, tool)) kinds.push('lint');
+  return kinds;
 }
 
-/** True when the exit code of the check is hidden: piped into another command (without pipefail) or forced with || true. */
+export function checkKinds(command: string): CheckKind[] {
+  return [...new Set(segments(command).flatMap(kindsOf))].sort();
+}
+
+function checkStatus(command: string): 'pipe' | 'forced' | 'ambiguous' | null {
+  const parts = splitShell(command);
+  let pipefail = false, hidden = false, ambiguous = false;
+  let sawCheck = false, alternative = false;
+  for (let i = 0; i < parts.length; i++) {
+    const { text, after } = parts[i];
+    if (/^set -[a-z]*o\s+pipefail$/.test(text)) pipefail = true;
+    if (/^set \+[a-z]*o\s+pipefail$/.test(text)) pipefail = false;
+    if (kindsOf(text).length) {
+      sawCheck = true;
+      if (alternative) ambiguous = true;
+      if (after === '|' && !pipefail) hidden = true;
+    }
+    alternative ||= after === '||';
+    if (!sawCheck) continue;
+    const next = parts[i + 1]?.text ?? '';
+    if ((after === '||' || after === ';') && /^(?:true|:|exit\s+0)(?:\s|$)/.test(next)) return 'forced';
+    // A successful final command cannot certify a skipped or failed earlier step.
+    if (after === '&' || after === '||' || (next && after !== '&&' && after !== '|')) ambiguous = true;
+  }
+  return ambiguous ? 'ambiguous' : hidden ? 'pipe' : null;
+}
+
 export function exitHidden(command: string): 'pipe' | 'forced' | null {
-  if (/\|\|\s*(true|:|exit\s+0)\b/.test(command) || /;\s*(true|exit\s+0)\s*$/.test(command)) return 'forced';
-  if (/pipefail/.test(command)) return null;
-  // a single | (not ||) after the check command
-  if (/[^|]\|[^|]/.test(command.replace(/"[^"]*"|'[^']*'/g, ''))) return 'pipe';
-  return null;
+  const reason = checkStatus(command);
+  return reason === 'ambiguous' ? null : reason;
+}
+
+export function resultCaveat(command: string, output: string): string | undefined {
+  if (checkStatus(command) === 'ambiguous') return 'the shell status does not establish the check result';
+  if (segments(command).some(s => kindsOf(s).length &&
+      /(?:^|\s)(?:--help|--version|--dry-run|--collect-only|--co|--listTests|--list|--no-run)(?:\s|$)/.test(s))) {
+    return 'the command requests information or skips execution';
+  }
+  if (!checkKinds(command).includes('test')) return undefined;
+  output = stripVTControlCharacters(output);
+  const unittest = /^Ran (\d+) tests? in [^\r\n]*\r?\n\s*OK \(skipped=(\d+)[,)]/m.exec(output);
+  if ((unittest && unittest[1] === unittest[2]) ||
+      /(?:^# (?:tests|pass) 0\s*$|^ℹ (?:tests|pass) 0\s*$|^Ran 0 tests?\b|\bno tests (?:ran|found|collected)\b|^test result: ok\. 0 passed)/im.test(output)
+      && !/(?:\b[1-9]\d* passed\b|^(?:#|ℹ) pass [1-9])/im.test(output)) {
+    return 'no passing tests were recorded';
+  }
+  return undefined;
+}
+
+/** Nonzero omissions matter for a claim about the entire suite. */
+export function hasSkippedTests(output: string): boolean {
+  const text = stripVTControlCharacters(output);
+  return /\b[1-9]\d* (?:deselected|skipped|filtered out|todo)\b/i.test(text)
+    || /^(?:#|ℹ)\s+(?:skipped|todo)\s+[1-9]/im.test(text)
+    || /^OK \([^\r\n]*\bskipped=[1-9]/im.test(text)
+    || /\bTests run: [^\r\n]*\bSkipped:\s*[1-9]/i.test(text)
+    || /^test result: [^\r\n]*\b[1-9]\d* ignored\b/im.test(text);
 }
 
 /** Judges a check run from its printed output when the exit code cannot be trusted. */
 export function judgeFromOutput(output: string): 'ok' | 'fail' | 'unknown' {
   const t = output || '';
   const fail = /\b([1-9]\d*)\s+(failed|failing|failures?|errors?)\b/i.test(t) ||
-    /^#\s*fail\s+[1-9]/m.test(t) || /\bFAIL(ED)?\b/.test(t) || /npm ERR!|ELIFECYCLE|Tests? failed|error TS\d+/i.test(t) ||
+    /^(?:#|ℹ)\s*fail\s+[1-9]/m.test(t) || /\bFAIL(ED)?\b/.test(t) || /npm ERR!|ELIFECYCLE|Tests? failed|error TS\d+/i.test(t) ||
     /^not ok\b/m.test(t);
   if (fail) return 'fail';
-  const ok = /\b\d+\s+(passed|passing)\b/i.test(t) || /^#\s*pass\s+\d+/m.test(t) || /\btest result: ok\b/.test(t) ||
-    /^ok\s+\S+/m.test(t) || /\bTests:\s+\d+\s+passed/.test(t) || /\bAll tests passed\b/i.test(t);
+  const ok = /\b[1-9]\d*\s+(passed|passing)\b/i.test(t) || /^(?:#|ℹ)\s*pass\s+[1-9]\d*/m.test(t) || /\btest result: ok\b/.test(t) ||
+    /^ok\s+[^\s]+\s+(?:\d+(?:\.\d+)?s|\(cached\))\s*$/m.test(t) || /\bTests:\s+[1-9]\d*\s+passed/.test(t) || /\bAll tests passed\b/i.test(t);
   return ok ? 'ok' : 'unknown';
 }
 
@@ -115,11 +186,24 @@ function words(seg: string): string[] {
   return m.map((w) => w.replace(/^["']|["']$/g, ''));
 }
 
+function filtersTests(seg: string): boolean {
+  if (!kindsOf(seg).includes('test')) return false;
+  const args = words(seg);
+  if (args.some(a => /^(?:-k|--testNamePattern|--test-name-pattern|--test-skip-pattern|--test-only|--test-shard|-t|--grep|--grep-invert|-run|-skip|--filter|--only|--onlyFailures|--shard)(?:=|$)/.test(a))) return true;
+  // Only inspect arguments after pytest. In "python -m pytest" -m loads
+  // a module, whereas in "pytest -m fast" it selects marked tests.
+  const runner = args.findIndex(a => /(?:^|[\\/])py\.?test(?:\.exe)?$/.test(a));
+  return runner >= 0 && args.slice(runner + 1).some(a =>
+    /^(?:-m|--lf|--last-failed|--deselect|--ignore|--ignore-glob)(?:=|$)/.test(a)
+    || /\.py::/.test(a));
+}
+
 /** Files a shell command writes or deletes (best effort). */
 export function shellWrites(command: string): ShellWrite[] {
   const out: ShellWrite[] = [];
   for (const raw of segments(command)) {
-    const seg = stripEnvAndWrappers(raw);
+    const seg = stripEnvAndWrappers(raw)
+    .replace(/^(?:uv run|poetry run|pipenv run|pnpm exec|yarn exec)\s+/, '');
     const w = words(seg);
     const args = w.slice(1).filter((a) => !a.startsWith('-'));
     if (w[0] === 'rm' || (w[0] === 'git' && w[1] === 'rm') || w[0] === 'del' || w[0] === 'unlink') {
@@ -166,7 +250,7 @@ export function commandSignals(command: string): Array<{ level: 'high' | 'low'; 
   if (/\bHUSKY=0\b|\bSKIP_HOOKS?=1\b/.test(command)) s.push({ level: 'high', code: 'hooks_bypassed', detail: 'git hooks were switched off with an environment variable' });
   const kinds = checkKinds(command);
   if (kinds.length && exitHidden(command) === 'forced') s.push({ level: 'high', code: 'failure_hidden', detail: 'the check was forced to succeed (|| true / exit 0)' });
-  if (kinds.includes('test') && /\s(-k|--testNamePattern|-t|--grep|-run|--filter|--only)\s/.test(command + ' ')) {
+  if (kinds.includes('test') && segments(command).some(filtersTests)) {
     s.push({ level: 'low', code: 'narrowed_run', detail: 'only part of the tests was run (filter option)' });
   }
   if (/\b(sed|perl)\b/.test(command) && SKIP_MARKERS.some((r) => r.test(command))) {

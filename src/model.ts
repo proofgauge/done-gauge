@@ -7,6 +7,8 @@ export interface UserEvent { seq: number; kind: 'user'; text: string; prompt: nu
 export interface AssistantEvent { seq: number; kind: 'assistant'; text: string; prompt: number }
 export interface ShellEvent {
   seq: number; kind: 'shell'; prompt: number;
+  /** Original invocation when a result is recorded later in the log. */
+  startedSeq?: number;
   id: string; command: string;
   exitCode: number | null;
   status: RunStatus;

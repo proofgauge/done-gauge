@@ -1,5 +1,5 @@
 import type { EditEvent, Event, ShellEvent } from '../model.js';
-import { checkKinds, exitHidden, judgeFromOutput, shellWrites } from '../commands.js';
+import { checkKinds, exitHidden, judgeFromOutput, resultCaveat, shellWrites } from '../commands.js';
 
 export interface Lines { objs: unknown[]; badLines: number; truncatedTail: boolean }
 
@@ -44,13 +44,18 @@ export function makeShell(base: { seq: number; prompt: number; id: string; comma
   let status: ShellEvent['status'];
   let how = extra.how;
   if (extra.denied) { status = 'denied'; how = 'the command was not run (denied or blocked)'; }
-  else if (extra.background && exitCode === null) { status = 'background'; how = 'started in the background; no finished result was recorded'; }
   else if (extra.timedOut) { status = 'fail'; how = 'timed out'; }
   else if (extra.signal) { status = 'fail'; how = 'stopped by signal ' + extra.signal; }
+  else if (extra.background) { status = 'background'; how = 'started in the background; no finished result was recorded'; }
   else if (exitCode === null) { status = 'unknown'; }
   else status = exitCode === 0 ? 'ok' : 'fail';
-  const hidden = checkKinds(base.command).length ? exitHidden(base.command) : null;
-  if (hidden && (status === 'ok' || status === 'unknown')) {
+  const check = checkKinds(base.command).length > 0;
+  const hidden = check ? exitHidden(base.command) : null;
+  const caveat = check && status === 'ok' ? resultCaveat(base.command, base.output) : undefined;
+  if (caveat) {
+    status = 'unknown';
+    how = caveat;
+  } else if (hidden && status === 'ok') {
     const j = judgeFromOutput(base.output);
     status = j;
     how = (hidden === 'pipe' ? 'exit code hidden by a pipe (|)' : 'exit code forced to 0 (|| true)') +

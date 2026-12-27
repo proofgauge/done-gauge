@@ -64,6 +64,13 @@ export const UI: Record<Lang, Record<string, string>> = {
  * JSON keeps the English text so it stays stable for scripts; text, Markdown and HTML use this.
  */
 const JA_PHRASES: Array<[RegExp, string]> = [
+  [/no finished result at the time of this claim/g, '主張した時点で実行の終了を確認できません'],
+  [/code changed after the check started \((.*?)\)/g, '検査を始めたあとにコードが変更されました（$1）'],
+  [/a filtered or skipped test run cannot establish a full pass/g, '絞り込みやスキップがあるため全件合格は確認できません'],
+  [/the shell status does not establish the check result/g, 'シェルの終了コードだけでは検査の合否を確認できません'],
+  [/the command requests information or skips execution/g, '情報の表示のみ、または実行を省略する指定です'],
+  [/no passing tests were recorded/g, '合格したテストの記録がありません'],
+  [/exit code (-?\d+) \((completed Codex session|item_completed|exec_command_end)\)/g, '終了コード $1（$2）'],
   [/warning signs before this claim: /g, 'この主張の前に見つかった注意サイン：'],
   [/\. Without them: /g, '。注意サインがなければ：'],
   [/a matching command passed after the last code change/g, '最後のコード変更のあとに、対応するコマンドが合格しています'],
